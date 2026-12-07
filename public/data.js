@@ -94,14 +94,22 @@ export const EXP_GROWTH_PER_LEVEL = 1.1;
 // 보스 자체 기믹으로 받는 최종 데미지 증가 (체력을 이만큼 나눠서 계산)
 // 기믹 버프를 끝까지 다 받는 기준 (나무위키 보스 티어 문서)
 // 최초의 대적자: 질서의 힘 5단계 +20% · 카링: 투쟁의 원념 +10% · 찬란한 흉성: 환영의 핵 최대 +30% · 벨로나: 인세인 모드 +30%
-export const BOSS_FD = { adversary: 1.2, kaling: 1.1, heart: 1.3, bellona: 1.3 };
-// 도핑: 넥슨 API 전투력에는 길드 스킬 같은 버프가 빠져 있어서 따로 더해요
+export const BOSS_FD = { adversary: 1.2, kaling: 1.1, heart: 1.3, bellona: 1.3 }; // 지금은 안 써요 (환산 필요값에 이미 들어 있음)
+// 도핑: 기본은 전부 꺼진 상태(노도핑)가 기준이고, 켜면 그만큼 배율이 올라가요
+// fx: boss 보공%, dmg 데미지%, cd 크뎀%, ied 방무%(곱연산), atk 공/마 +, atkP 공/마 %
+// lv: 노블 스킬은 레벨(1~15)을 고를 수 있고 레벨당 2%예요
 export const DOPING = [
-  { id: 'g_boss', name: '보스 킬링 머신', stat: 'boss', val: 30, on: true, note: '길드 · 보공' },
-  { id: 'g_dmg', name: '길드의 이름으로', stat: 'dmg', val: 30, on: true, note: '길드 · 데미지' },
-  { id: 'g_cd', name: '크게 한방', stat: 'cd', val: 30, on: true, note: '길드 · 크뎀' },
-  { id: 'g_ied', name: '방어력은 숫자일 뿐', stat: 'ied', val: 30, on: false, note: '길드 · 방무' }
+  { id: 'g_boss', name: '보스 킬링 머신', icon: 'g_boss', lv: 15, fx: { boss: 2 }, desc: '보공 +2%/레벨' },
+  { id: 'g_ied', name: '방어력은 숫자일 뿐', icon: 'g_ied', lv: 15, fx: { ied: 2 }, desc: '방무 +2%/레벨' },
+  { id: 'g_dmg', name: '길드의 이름으로', icon: 'g_dmg', lv: 15, fx: { dmg: 2 }, desc: '데미지 +2%/레벨' },
+  { id: 'g_cd', name: '크게 한방', icon: 'g_cd', lv: 15, fx: { cd: 2 }, desc: '크뎀 +2%/레벨' },
+  { id: 'sayram', name: '세이람의 영약', icon: 'sayram', fx: { atkP: 10, atk: 50, boss: 10, cd: 16 }, desc: '공마 +10% · 공마 +50 · 보공 +10% · 크뎀 +16% · 크확 +20%' },
+  { id: 'vip', name: 'VIP 버프 (능력치)', icon: 'vip', fx: { atk: 15, ied: 15, boss: 15 }, desc: '올스탯 +15 · 공마 +15 · 방무 +15% · 보공 +15%' },
+  { id: 'union', name: '유니온의 힘', icon: 'union', fx: { atk: 30 }, desc: '공마 +30' },
+  { id: 'redstar', name: '반짝이는 빨간 별 물약', icon: 'redstar', fx: { boss: 20 }, desc: '보공 +20%' }
 ];
+// 공마 도핑 계산용: 캐릭터 공/마 %를 API로 못 받아서 100%라고 가정해요
+export const ATK_PCT_GUESS = 100;
 export const BOSS_SPEC = {
   'zakum|카오스': [180, 100, null, 0, 0.567],
   'magnus|하드': [190, 120, null, 0, 0.08196],
@@ -159,20 +167,20 @@ export const BOSS_SPEC = {
   'blackmage|익스트림': [280, 300, 'a', 1320, 3257.047]
 };
 
-// 레벨 차이 보정 (추정): 보스가 높으면 1레벨당 -1%, 내가 높으면 1레벨당 +2% (최대 +10%)
+// 레벨 차이 보정 (추정): 보스가 높으면 1레벨당 -1%. 환산주스탯처럼 높아도 보너스는 없어요.
 export function levelFactor(charLv, bossLv) {
   const d = charLv - bossLv;
-  return d >= 0 ? 1 + Math.min(d, 5) * 0.02 : Math.max(0, 1 + d * 0.01);
+  return d >= 0 ? 1 : Math.max(0, 1 + d * 0.01);
 }
-// 포스 보정: 아케인은 요구치 대비 비율, 어센틱은 요구치와의 차이
+// 포스 보정 (부족할 때만): 환산주스탯처럼 남는 포스 보너스는 없어요.
 export function forceFactor(type, mine, req) {
   if (!type || !req) return 1;
   if (type === 'a') {
     const r = (mine || 0) / req;
-    return r >= 1.5 ? 1.5 : r >= 1.3 ? 1.3 : r >= 1.1 ? 1.1 : r >= 1 ? 1 : r >= 0.7 ? 0.8 : r >= 0.5 ? 0.5 : r >= 0.1 ? 0.1 : 0.01;
+    return r >= 1 ? 1 : r >= 0.7 ? 0.8 : r >= 0.5 ? 0.5 : r >= 0.1 ? 0.1 : 0.01;
   }
   const d = (mine || 0) - req;
-  return d >= 0 ? 1 + Math.floor(Math.min(d, 50) / 10) * 0.05 : Math.max(0.05, 1 + Math.floor(d / 10) * 0.1);
+  return d >= 0 ? 1 : Math.max(0.05, 1 + Math.floor(d / 10) * 0.1);
 }
 // 기준을 맞추지 않았을 때 쓰는 추정 계수: 전투력 1억이면 하드 세렌이 대략 100%
 export const RATE_DEFAULT_K = 3.6e6;
@@ -185,3 +193,65 @@ export const RATE_TIERS = [
   { key: 'hard', name: '어려움', color: '#F5A3A3', min: -1, desc: '아직 딜이 많이 부족한 보스' }
 ];
 export const RATE_NEAR = [40, 250];
+
+// ───────── 환산주스탯 기준 보스 필요 환산 (도핑 전부 끈 상태) ─────────
+// 2026-12-07 사용자가 보낸 환산주스탯 보스컷(노도핑) 화면에서 '그 보스 환산 ÷ 배율'로 거꾸로 계산한 값이에요.
+// 이 값과 내 환산이 같으면 배율 100%예요. '추정'은 화면에 없던 보스라 같은 보스 다른 난이도의 (필요 환산 ÷ 체력) 비율로 채웠어요.
+export const RATE_NEED = {
+  'zakum|카오스': 86, // 추정 (체력 비율)
+  'magnus|하드': 12, // 추정 (체력 비율)
+  'papulatus|카오스': 52, // 추정 (체력 비율)
+  'pierre|카오스': 12, // 추정 (체력 비율)
+  'banban|카오스': 15, // 추정 (체력 비율)
+  'bloodyqueen|카오스': 21, // 추정 (체력 비율)
+  'vellum|카오스': 30, // 추정 (체력 비율)
+  'swoo|노멀': 135,
+  'swoo|하드': 2870,
+  'swoo|익스트림': 148741,
+  'damien|노멀': 128,
+  'damien|하드': 3833,
+  'gaens|노멀': 588,
+  'gaens|카오스': 10676,
+  'lucid|이지': 815,
+  'lucid|노멀': 1406,
+  'lucid|하드': 15708,
+  'will|이지': 983,
+  'will|노멀': 1474,
+  'will|하드': 7368,
+  'dusk|노멀': 1751,
+  'dusk|카오스': 8754,
+  'dunkel|노멀': 1464,
+  'dunkel|하드': 9224,
+  'jinhilla|노멀': 5274,
+  'jinhilla|하드': 10630,
+  'seren|노멀': 17608,
+  'seren|하드': 40769,
+  'seren|익스트림': 516351,
+  'kalos|이지': 24441,
+  'kalos|노멀': 71273,
+  'kalos|카오스': 340485,
+  'kalos|익스트림': 1426794, // 추정 (체력 비율)
+  'adversary|이지': 30898,
+  'adversary|노멀': 89021,
+  'adversary|하드': 564680,
+  'adversary|익스트림': 1738890, // 추정 (체력 비율)
+  'kaling|이지': 47223,
+  'kaling|노멀': 183157,
+  'kaling|하드': 537009,
+  'kaling|익스트림': 2244187, // 추정 (체력 비율)
+  'bellona|이지': 55565,
+  'bellona|노멀': 324008,
+  'bellona|하드': 1203929,
+  'heart|노멀': 171090,
+  'heart|하드': 936389,
+  'limbo|노멀': 534381,
+  'limbo|하드': 1063498,
+  'baldrix|노멀': 623750,
+  'baldrix|하드': 1401256, // 추정 (체력 비율)
+  'jupiter|노멀': 790000,
+  'jupiter|하드': 3621361, // 추정 (체력 비율)
+  'blackmage|하드': 19853,
+  'blackmage|익스트림': 399458
+};
+// 환산을 아직 안 넣은 캐릭터는 전투력 × 이 값으로 환산을 대충 짐작해요 (넣은 캐릭터가 있으면 그 비율을 써요)
+export const RATE_HW_PER_CP = 3.0e-4;
