@@ -2,7 +2,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, query, where, getDocs } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
-import { BOSSES, BOSS_BY_ID, PRICE_BASIS, GENESIS_TOTAL, GENESIS_TRACES, DIFF_WORDS, symbolInfo, EXP_GROWTH_PER_LEVEL } from './data.js';
+import { BOSSES, BOSS_BY_ID, PRICE_BASIS, GENESIS_TOTAL, GENESIS_TRACES, DIFF_WORDS, symbolInfo, EXP_GROWTH_PER_LEVEL, BOSS_SPEC, levelFactor, forceFactor, RATE_DEFAULT_K, RATE_TIERS, RATE_NEAR } from './data.js';
 
 /* ───────── 기본 도구 ───────── */
 const $ = s => document.querySelector(s);
@@ -45,9 +45,9 @@ try {
 const S = {
   user: null, set: null, clears: {}, loadedMonths: new Set(), tasks: { d: null, w: null }, hist: {},
   account: null, raw: {}, syncing: false, syncMsg: '',
-  ui: { view: 'income', bossChar: null, bossTab: 'w', open: null, diff: 0, party: 1, world: null, period: 14, cal: monthKey(today()), day: null }
+  ui: { rateChar: null, rateNear: true, view: 'income', bossChar: null, bossTab: 'w', open: null, diff: 0, party: 1, world: null, period: 14, cal: monthKey(today()), day: null }
 };
-const DEFAULT_SET = { apiKey: '', characters: [], bossConfig: {}, goals: {}, genesis: {}, customTasks: [], priceOverrides: {}, charLimit: 12, synced: {}, lastSync: 0 };
+const DEFAULT_SET = { apiKey: '', characters: [], bossConfig: {}, goals: {}, genesis: {}, customTasks: [], priceOverrides: {}, rateCal: {}, charLimit: 12, synced: {}, lastSync: 0 };
 
 const uref = (...p) => doc(fb.db, 'users', S.user.uid, ...p);
 let saveTimer = null;
@@ -221,6 +221,11 @@ async function syncChar(ch, t) {
     Object.assign(ch, { level: +b.character_level, job: b.character_class || ch.job, world: b.world_name || ch.world, image: safeUrl(b.character_image) || ch.image });
   }
   try { h.sym[t] = symRows(await api('character/symbol-equipment', { ocid: o })); } catch (e) { if (e.code === 'OPENAPI00005' || e.code === 'OPENAPI00007') throw e; }
+  try { // 보스 배율용 스탯
+    const st = await api('character/stat', { ocid: o }); const f = {};
+    for (const x of st?.final_stat || []) f[String(x.stat_name).replace(/\s/g, '')] = parseFloat(String(x.stat_value).replace(/,/g, '')) || 0;
+    ch.stat = { cp: f['전투력'] || 0, ied: f['방어율무시'] || 0, arc: f['아케인포스'] || 0, aut: f['어센틱포스'] || 0, at: t };
+  } catch (e) { if (e.code === 'OPENAPI00005' || e.code === 'OPENAPI00007') throw e; }
   const gen = S.set.genesis[o] ||= {};
   if (!gen.done && gen.checked !== t) {
     try {
@@ -255,7 +260,7 @@ async function applySched(ch, js, d, isToday) {
 function render() {
   if (!S.set) return;
   document.querySelectorAll('.side a').forEach(a => a.classList.toggle('on', a.dataset.v === S.ui.view));
-  const v = { income: vIncome, boss: vBoss, daily: vDaily, growth: vGrowth, chars: vChars, settings: vSettings }[S.ui.view] || vIncome;
+  const v = { income: vIncome, rate: vRate, boss: vBoss, daily: vDaily, growth: vGrowth, chars: vChars, settings: vSettings }[S.ui.view] || vIncome;
   $('#view').innerHTML = v();
 }
 const head = (title, sub, right = '') => `<div class="head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
@@ -319,6 +324,68 @@ function calendar() {
   return `<section class="card"><div class="between" style="margin-bottom:16px"><h2 style="font-size:20px">${mk.slice(0, 4)}년 ${+mk.slice(5)}월</h2>
     <div class="row"><button class="btn sm" data-act="calm" data-n="-1" aria-label="이전 달">▲</button><button class="btn sm" data-act="calm" data-n="1" aria-label="다음 달">▼</button><button class="btn sm" data-act="calm" data-n="0">오늘</button></div></div>
     <div class="cal-h"><div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div></div><div class="cal">${cells}</div>${detail}</section>`;
+}
+
+/* ───────── 보스 배율 ───────── */
+function rateEff(ch, key) {
+  const sp = BOSS_SPEC[key]; const st = ch.stat; if (!sp || !st) return null;
+  const [blv, pdr, ft, req] = sp;
+  const def = Math.max(0, 1 - pdr / 100 * (1 - (st.ied || 0) / 100));
+  const lvF = levelFactor(ch.level || 0, blv);
+  const fF = forceFactor(ft, ft === 'a' ? st.arc : st.aut, req);
+  return { def, lvF, fF, eff: (st.cp || 0) * def * lvF * fF };
+}
+function rateK(ch) {
+  const cal = S.set.rateCal?.[ch.ocid];
+  if (cal && cal.pct > 0) { const r = rateEff(ch, cal.key); const hp = BOSS_SPEC[cal.key]?.[4]; if (r && r.eff > 0 && hp) return { k: (cal.pct / 100) * hp * 1e12 / r.eff, cal }; }
+  return { k: RATE_DEFAULT_K, cal: null };
+}
+function vRate() {
+  const chars = S.set.characters; if (!chars.length) return head('보스 배율') + noChars();
+  if (!chars.find(c => c.ocid === S.ui.rateChar)) S.ui.rateChar = chars[0].ocid;
+  const ch = chars.find(c => c.ocid === S.ui.rateChar); const conf = cfg(ch.ocid); const st = ch.stat;
+  const near = S.ui.rateNear;
+  const chips = chars.map(c => `<button class="chip-char ${c.ocid === ch.ocid ? 'on' : ''}" data-act="rchar" data-o="${esc(c.ocid)}">${charImg(c, 's')}<span><b>${esc(c.name)}</b><br><span class="muted small">${esc(c.job || '')} · Lv.${esc(c.level || '?')}</span></span></button>`).join('');
+  const seg = `<div class="seg"><button class="${near ? 'on' : ''}" data-act="rnear" data-v="1">내 스펙 근처만</button><button class="${near ? '' : 'on'}" data-act="rnear" data-v="0">전체</button></div>`;
+  if (!st) return head('보스 배율', '주간 · 월간 보스 집계 (일일 제외)', seg) + `<div class="row" style="flex-wrap:wrap">${chips}</div><div class="card empty">아직 이 캐릭터의 스탯을 불러오지 않았어요. 위의 <b>지금 불러오기</b>를 누르거나 잠시 뒤 다시 열어 주세요.<br>${syncBtn()}</div>`;
+  const { k, cal } = rateK(ch);
+  const mine = new Set([...conf.w, ...conf.m].map(e => e.boss + '|' + e.diff));
+  const rows = [];
+  for (const b of BOSSES) { if (b.kind === 'd') continue;
+    for (const d of b.diffs) { const key = b.id + '|' + d.label; const sp = BOSS_SPEC[key]; if (!sp) continue;
+      const isMine = mine.has(key); const r = rateEff(ch, key); const hp = sp[4];
+      const pct = r && hp ? k * r.eff / (hp * 1e12) * 100 : null;
+      if (pct == null && !isMine) continue;
+      if (near && !isMine && (pct < RATE_NEAR[0] || pct > RATE_NEAR[1])) continue;
+      rows.push({ b, d, sp, r, pct, isMine }); } }
+  rows.sort((a, z) => (z.pct ?? -1) - (a.pct ?? -1));
+  const fmt = v => { const p = Math.round(v * 100); return p === 100 ? '±0%' : (p > 100 ? '+' : '−') + Math.abs(p - 100) + '%'; };
+  const tierOf = p => RATE_TIERS.find(t => p >= t.min) || RATE_TIERS[RATE_TIERS.length - 1];
+  const groups = RATE_TIERS.map(t => ({ t, list: rows.filter(x => x.pct != null && tierOf(x.pct) === t) })).filter(g => g.list.length);
+  const unknown = rows.filter(x => x.pct == null);
+  const rowHtml = (x, color) => `<div style="display:grid;grid-template-columns:2.4fr 1fr 1fr 1fr 2fr;gap:10px;align-items:center;padding:6px 8px;border-radius:10px;background:var(--panel2)">
+    <div class="row" style="min-width:0">${bossIcon(x.b, 40)}<div><div>${esc(x.d.label)} ${esc(x.b.name)}${x.b.kind === 'm' ? ' <span class="muted tiny">월간</span>' : ''}${x.isMine ? ' <span style="font-size:11px;font-weight:600;color:var(--bg);background:var(--gold);border-radius:99px;padding:1px 8px">잡는 보스</span>' : ''}</div>
+    <div class="muted small">Lv.${x.sp[0]} · 방어율 ${x.sp[1]}%${x.sp[2] ? ` · ${x.sp[2] === 'a' ? '아케인' : '어센틱'} ${x.sp[3]}` : ''}</div></div></div>
+    <div class="num">${x.r ? (x.r.def * 100).toFixed(1) + '%' : '—'}</div>
+    <div class="num" style="color:${x.r && x.r.lvF >= 1 ? 'var(--teal-t)' : 'var(--red)'}">${x.r ? fmt(x.r.lvF) : '—'}</div>
+    <div class="num" style="color:${x.r && x.r.fF >= 1 ? 'var(--teal-t)' : 'var(--red)'}">${x.r ? fmt(x.r.fF) : '—'}</div>
+    <div class="row">${x.pct == null ? '<span class="muted small">체력 정보가 없어 계산 못 해요</span>' : `<div class="bar thin" style="flex:1;height:8px"><i style="width:${Math.min(100, x.pct / 3)}%;background:${color}"></i></div><b class="num" style="font-size:18px;width:72px;text-align:right;color:${color}">${x.pct >= 1000 ? '999%+' : Math.round(x.pct) + '%'}</b>`}</div></div>`;
+  const head5 = `<div style="display:grid;grid-template-columns:2.4fr 1fr 1fr 1fr 2fr;gap:10px;font-size:12px;color:var(--mute);padding:4px 8px 6px;border-bottom:1px solid var(--line)"><div>보스</div><div>방무 적용</div><div>레벨 차이</div><div>포스</div><div>보스 배율</div></div>`;
+  const groupHtml = groups.map(g => `<section class="card stack" style="gap:8px"><div class="row" style="align-items:baseline"><h2 style="color:${g.t.color}">${g.t.name}</h2><span class="muted small">${g.list.length}개 · ${g.t.desc}</span></div>${head5}${g.list.map(x => rowHtml(x, g.t.color)).join('')}</section>`).join('')
+    + (unknown.length ? `<section class="card stack" style="gap:8px"><h2 class="muted">계산 못 한 잡는 보스</h2>${unknown.map(x => rowHtml(x, 'var(--sub)')).join('')}</section>` : '');
+  const calOpts = Object.keys(BOSS_SPEC).filter(key => BOSS_SPEC[key][4] && BOSS_BY_ID[key.split('|')[0]]).map(key => { const [id, df] = key.split('|'); return `<option value="${esc(key)}" ${cal?.key === key ? 'selected' : ''}>${esc(df)} ${esc(BOSS_BY_ID[id].name)}</option>`; }).join('');
+  const stats = [['전투력', eok(st.cp)], ['레벨', ch.level || '?'], ['방어율 무시', (st.ied || 0).toFixed(2) + '%'], ['아케인 포스', (st.arc || 0).toLocaleString()], ['어센틱 포스', (st.aut || 0).toLocaleString()]];
+  const tierLegend = RATE_TIERS.map((t, i) => `<span><b style="color:${t.color}">${t.name}</b> ${i === 0 ? t.min + '% 이상' : t.min < 0 ? RATE_TIERS[i - 1].min + '% 미만' : t.min + '~' + RATE_TIERS[i - 1].min + '%'}</span>`).join('');
+  return head('보스 배율', '주간 · 월간 보스 집계 (일일 제외) · 레벨 · 포스 · 방어율 무시를 반영해 보스에게 들어가는 딜 비율', `<div class="row">${seg}${syncBtn()}</div>`) + `
+  <div class="row" style="flex-wrap:wrap">${chips}</div>
+  <section class="card stack"><div class="between"><h2>${esc(ch.name)}의 스펙</h2><span class="muted small">넥슨 API 기준 · ${esc(st.at || '')}</span></div>
+    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px">${stats.map(s => `<div style="background:var(--panel2);border-radius:12px;padding:12px 14px"><div class="muted small">${s[0]}</div><div class="num" style="font-size:22px;font-weight:700;margin-top:4px">${esc(s[1])}</div></div>`).join('')}</div>
+    <div class="row" style="flex-wrap:wrap;background:var(--panel2);border-radius:12px;padding:10px 12px">
+      <span class="small">${cal ? `<b style="color:var(--teal-t)">환산 기준 맞춤</b> · ${esc(cal.key.split('|')[1])} ${esc(BOSS_BY_ID[cal.key.split('|')[0]]?.name)} ${cal.pct}%` : '<b style="color:var(--gold)">추정 기준</b> · 전투력으로 대략 계산 중이에요. 환산주스탯에서 본 배율 하나를 넣으면 더 정확해져요'}</span>
+      <span style="margin-left:auto" class="row"><select class="inp" id="cal-boss">${calOpts}</select><input class="inp num" id="cal-pct" type="number" min="1" placeholder="환산 배율 %" style="width:130px" value="${cal ? cal.pct : ''}"><button class="btn primary" data-act="rcal">기준 맞추기</button>${cal ? '<button class="btn" data-act="rcalclear">기준 지우기</button>' : ''}</span></div></section>
+  <div class="row muted small" style="flex-wrap:wrap;gap:16px"><span style="color:var(--ink)">${near ? `근처: 배율 ${RATE_NEAR[0]}~${RATE_NEAR[1]}% + 잡는 보스` : '전체 주간 · 월간 보스'}</span>${tierLegend}<span style="margin-left:auto">잡는 보스는 배율과 상관없이 항상 표시</span></div>
+  ${groupHtml || '<div class="card empty">조건에 맞는 보스가 없어요</div>'}
+  <p class="muted tiny" style="margin:0">보스 배율 = 기준 계수 × 전투력 × 방어율 무시 적용 × 레벨 차이 × 포스 ÷ 보스 체력. 레벨 차이 보정과 일부 보스 체력은 추정값이라 환산주스탯과 숫자가 다를 수 있어요. 컨트롤은 반영하지 않아요.</p>`;
 }
 
 /* ───────── 보스 체크 ───────── */
@@ -615,6 +682,10 @@ document.addEventListener('click', async e => {
       case 'day': U.day = U.day === el.dataset.d ? null : el.dataset.d; render(); break;
       case 'delclear': await removeClear(el.dataset.id); render(); break;
       case 'bchar': U.bossChar = el.dataset.o; U.open = null; render(); break;
+      case 'rchar': U.rateChar = el.dataset.o; render(); break;
+      case 'rnear': U.rateNear = el.dataset.v === '1'; render(); break;
+      case 'rcal': { const key = $('#cal-boss').value; const pct = +$('#cal-pct').value; if (!(pct > 0)) return toast('환산주스탯에서 본 배율(%)을 넣어 주세요'); (S.set.rateCal ||= {})[U.rateChar] = { key, pct }; saveSet(); toast('기준을 맞췄어요'); render(); break; }
+      case 'rcalclear': if (S.set.rateCal) delete S.set.rateCal[U.rateChar]; saveSet(); render(); break;
       case 'btab': U.bossTab = el.dataset.t; U.open = null; render(); break;
       case 'openboss': { const cur = cfg(U.bossChar)[BOSS_BY_ID[el.dataset.b].kind].find(x => x.boss === el.dataset.b); U.open = el.dataset.b; U.diff = cur ? Math.max(0, BOSS_BY_ID[cur.boss].diffs.findIndex(d => d.label === cur.diff)) : 0; U.party = cur?.party || 1; render(); break; }
       case 'closeboss': U.open = null; render(); break;
@@ -657,7 +728,7 @@ document.addEventListener('change', e => {
   if (a === 'limit') { S.set.charLimit = Math.max(1, +el.value || 12); saveSet(); }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') { closeModal(); render(); } });
-function route() { const v = location.hash.slice(1); S.ui.view = ['income', 'boss', 'daily', 'growth', 'chars', 'settings'].includes(v) ? v : 'income'; render(); }
+function route() { const v = location.hash.slice(1); S.ui.view = ['income', 'rate', 'boss', 'daily', 'growth', 'chars', 'settings'].includes(v) ? v : 'income'; render(); }
 window.addEventListener('hashchange', route);
 
 /* ───────── 시작 ───────── */

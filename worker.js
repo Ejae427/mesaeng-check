@@ -8,6 +8,7 @@ const ALLOWED = new Set([
   'character/basic',
   'character/symbol-equipment',
   'character/item-equipment',
+  'character/stat',
   'scheduler/character-state'
 ]);
 
