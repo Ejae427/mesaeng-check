@@ -101,7 +101,16 @@ input.inp, select.inp { background: var(--panel2); border: 1px solid var(--line2
 .day .amt img { width: 18px; height: 18px; object-fit: contain; }
 
 /* 그래프 */
-.bars { display: flex; align-items: flex-end; gap: 4px; height: 92px; border-bottom: 1px solid var(--line2); }
+.bars { display: flex; align-items: flex-end; gap: 4px; height: 112px; border-bottom: 1px solid var(--line2); }
+.bars > div { position: relative; cursor: default; }
+.bars .tip { position: absolute; left: 50%; transform: translateX(-50%); background: #1B212B; border: 1px solid var(--line2); border-radius: 8px; padding: 4px 8px; display: flex; flex-direction: column; align-items: center; white-space: nowrap; opacity: 0; pointer-events: none; z-index: 5; }
+.bars .tip b { font-family: 'Space Grotesk', sans-serif; font-size: 14px; color: var(--teal); }
+.bars .tip small { font-size: 10px; color: var(--sub); }
+.bars > div:hover .tip { opacity: 1; }
+.bars > div:hover i { background: var(--teal); }
+.bar-days { display: flex; gap: 4px; margin-top: -6px; }
+.bar-days span { flex: 1; text-align: center; font-size: 10px; color: var(--mute); white-space: nowrap; }
+.cur-exp { background: var(--panel2); border-radius: 12px; padding: 12px 14px; }
 .bars > div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 2px; }
 .bars i { display: block; width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: #2C4A52; }
 .bars i.last { background: var(--teal); }

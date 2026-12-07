@@ -84,8 +84,8 @@ function price(bossId, diff) {
   return BOSS_BY_ID[bossId]?.diffs.find(d => d.label === diff)?.price ?? null;
 }
 function cfg(ocid) { // 목록에서 빠진 보스(예: 카이)는 설정에서도 자동으로 정리해요
-  const c = (S.set.bossConfig[ocid] ||= { w: [], m: [] });
-  c.w = (c.w || []).filter(e => BOSS_BY_ID[e.boss]); c.m = (c.m || []).filter(e => BOSS_BY_ID[e.boss]);
+  const c = (S.set.bossConfig[ocid] ||= { w: [], m: [], d: [] });
+  for (const k of ['w', 'm', 'd']) c[k] = (c[k] || []).filter(e => BOSS_BY_ID[e.boss]?.kind === k);
   return c;
 }
 function bossIcon(b, size = 40) {
@@ -149,18 +149,18 @@ function matchBoss(it) {
   for (const [en, ko] of Object.entries(DIFF_EN)) diffText = diffText.replace(new RegExp(en, 'ig'), ko);
   const text = (it.name + ' ' + diffText).replace(/\s/g, '');
   let best = null, len = 0;
-  for (const b of BOSSES) for (const a of b.alias) { const s = a.replace(/\s/g, ''); if (text.includes(s) && s.length > len) { best = b; len = s.length; } }
+  const pool = BOSSES.filter(b => it.cycle === 'd' ? b.kind === 'd' : b.kind !== 'd');
+  for (const b of pool) for (const a of b.alias) { const s = a.replace(/\s/g, ''); if (text.includes(s) && s.length > len) { best = b; len = s.length; } }
   if (!best) return null;
   const dw = DIFF_WORDS.find(([w]) => text.includes(w));
   const diff = dw ? dw[1] : (best.diffs.length === 1 ? best.diffs[0].label : null);
   if (!diff || !best.diffs.some(d => d.label === diff)) return null;
-  if (it.cycle === 'd') return null;
   return { boss: best, diff };
 }
 const isGuild = name => /수로|플래그/.test(name);
 
 /* ───────── 기록 ───────── */
-function clearId(kind, ymd, ocid, bossId) { return `${kind === 'm' ? 'm' + monthKey(ymd) : 'w' + weekKey(ymd)}_${ocid}_${bossId}`; }
+function clearId(kind, ymd, ocid, bossId) { return `${kind === 'm' ? 'm' + monthKey(ymd) : kind === 'd' ? 'd' + ymd : 'w' + weekKey(ymd)}_${ocid}_${bossId}`; }
 async function addClear({ ocid, bossId, diff, ymd, src }) {
   const b = BOSS_BY_ID[bossId]; const id = clearId(b.kind, ymd, ocid, bossId);
   if (S.clears[id]) return false;
@@ -269,6 +269,7 @@ function vIncome() {
   const chars = S.set.characters;
   let maxW = 0; for (const c of chars) for (const e of cfg(c.ocid).w) maxW += Math.floor((price(e.boss, e.diff) || 0) / (e.party || 1));
   const wkClears = clearsOf(c => c.kind === 'w' && c.week === wk);
+  const wkDaily = clearsOf(c => c.kind === 'd' && c.week === wk).reduce((s, [, c]) => s + c.amount, 0);
   const earned = wkClears.reduce((s, [, c]) => s + c.amount, 0);
   const pct = maxW ? Math.min(100, earned / maxW * 100) : 0;
   const monthSum = clearsOf(c => c.month === mk).reduce((s, [, c]) => s + c.amount, 0);
@@ -284,14 +285,14 @@ function vIncome() {
       <div class="between"><b>${esc(c.name)}</b><span class="muted small">${esc(c.job || '')} · Lv.${esc(c.level || '?')} · ${esc(c.world || '')}</span></div>
       <div class="between small" style="margin-top:8px"><span>주간 <b class="num" style="color:var(--gold)">${done.length}</b> / ${conf.w.length} 처치</span><b class="num">${eok(amt)}</b></div>
       <div class="bar thin" style="margin-top:6px"><i style="width:${conf.w.length ? done.length / conf.w.length * 100 : 0}%"></i></div>
-      <div class="muted small" style="margin-top:6px">${m ? `월간 ${esc(BOSS_BY_ID[m.boss].name)} ${mDone ? '1' : '0'} / 1` : '월간 없음'}</div></div></div>`;
+      <div class="muted small" style="margin-top:6px">${m ? `월간 ${esc(BOSS_BY_ID[m.boss].name)} ${mDone ? '1' : '0'} / 1` : '월간 없음'}${conf.d.length ? ` · 오늘 일일 ${conf.d.filter(e => S.clears[clearId('d', t, c.ocid, e.boss)]).length} / ${conf.d.length}` : ''}</div></div></div>`;
   }).join('');
   return head('보스 수익', `전체 월드 통합 · 이번 주 ${md(wk)}(목) – ${md(addDays(wk, 6))}(수) · ${esc(S.syncMsg)}`, syncBtn()) + (chars.length ? `
   <div class="grid2">
     <div class="card"><div class="between"><span class="muted">이번 주 결정석 진행도</span><span class="num big-num" style="color:var(--gold)">${pct.toFixed(1)}%</span></div>
       <div class="num" style="font-size:24px;font-weight:700">${eok(earned)} <span class="muted" style="font-size:16px;font-weight:500">/ ${eok(maxW)}</span></div>
       <div class="bar" style="margin-top:14px;height:12px"><i style="width:${pct}%"></i></div>
-      <div class="between small muted" style="margin-top:12px"><span>남은 예상 수익 <b class="num" style="color:var(--ink)">${eok(Math.max(0, maxW - earned))}</b></span><span>리셋까지 <b style="color:var(--ink)">${untilKST(nextReset)}</b> · ${md(nextReset)}(목) 00:00</span></div></div>
+      <div class="between small muted" style="margin-top:12px"><span>남은 예상 수익 <b class="num" style="color:var(--ink)">${eok(Math.max(0, maxW - earned))}</b> · 이번 주 일일 보스 <b class="num" style="color:var(--ink)">${eok(wkDaily)}</b></span><span>리셋까지 <b style="color:var(--ink)">${untilKST(nextReset)}</b> · ${md(nextReset)}(목) 00:00</span></div></div>
     <div class="card"><div class="muted">${+mk.slice(5)}월 총수익 <span class="small">(1일 – 말일)</span></div><div class="num big-num" style="margin-top:6px">${eok(monthSum)}</div><div class="small" style="color:var(--teal);margin-top:8px">${cmp}</div></div>
   </div>
   <section class="stack"><h2 style="margin:0;font-size:17px">캐릭터별 이번 주 보스</h2><div class="grid3">${cards}</div></section>
@@ -326,17 +327,17 @@ function vBoss() {
   if (!chars.find(c => c.ocid === S.ui.bossChar)) S.ui.bossChar = chars[0].ocid;
   const ch = chars.find(c => c.ocid === S.ui.bossChar); const conf = cfg(ch.ocid); const t = today(); const wk = weekKey(t);
   const chips = chars.map(c => `<button class="chip-char ${c.ocid === ch.ocid ? 'on' : ''}" data-act="bchar" data-o="${esc(c.ocid)}">${charImg(c, 's')}<span><b>${esc(c.name)}</b><br><span class="muted small">${esc(c.job || '')} · Lv.${esc(c.level || '?')}</span></span></button>`).join('');
-  let wSum = 0, mSum = 0;
+  let wSum = 0, mSum = 0, dSum = 0;
   const rowsOf = kind => conf[kind].map(e => {
     const b = BOSS_BY_ID[e.boss]; const p = price(e.boss, e.diff); const each = p == null ? null : Math.floor(p / (e.party || 1));
-    if (kind === 'w') wSum += each || 0; else mSum += each || 0;
+    if (kind === 'w') wSum += each || 0; else if (kind === 'm') mSum += each || 0; else dSum += each || 0;
     const id = clearId(kind, t, ch.ocid, e.boss); const done = !!S.clears[id];
-    return `<div class="picked">${bossIcon(b, 36)}<div style="flex:1;min-width:0"><div>${esc(b.name)} <span class="muted tiny">${kind === 'w' ? '주간' : '월간'}</span></div><div class="muted small">${esc(e.diff)} · ${e.party > 1 ? e.party + '인 파티' : '솔로'}</div></div>
+    return `<div class="picked">${bossIcon(b, 36)}<div style="flex:1;min-width:0"><div>${esc(b.name)} <span class="muted tiny">${kind === 'w' ? '주간' : kind === 'm' ? '월간' : '일일'}</span></div><div class="muted small">${esc(e.diff)} · ${e.party > 1 ? e.party + '인 파티' : '솔로'}</div></div>
       <b class="num">${each == null ? '가격 미확인' : eok(each)}</b>
       <button class="pill ${done ? 'on' : ''}" data-act="toggleclear" data-k="${kind}" data-b="${e.boss}" data-diff="${esc(e.diff)}">${done ? '완료' : '미완료'}</button>
       <button class="btn sm ghost" data-act="rmboss" data-k="${kind}" data-b="${e.boss}" aria-label="${esc(b.name)} 빼기">✕</button></div>`;
   }).join('');
-  const wRows = rowsOf('w'), mRows = rowsOf('m');
+  const wRows = rowsOf('w'), mRows = rowsOf('m'), dRows = rowsOf('d');
   const worldCount = clearsOf(c => c.kind === 'w' && c.week === wk && (chars.find(x => x.ocid === c.ocid)?.world === ch.world)).length;
   const tab = S.ui.bossTab; const list = BOSSES.filter(b => b.kind === tab);
   const tiles = list.map(b => {
@@ -347,7 +348,7 @@ function vBoss() {
   const ob = S.ui.open && BOSS_BY_ID[S.ui.open];
   if (ob && ob.kind === tab) {
     const exist = conf[ob.kind].find(x => x.boss === ob.id);
-    const limit = ob.kind === 'w' ? (+S.set.charLimit || 999) : 1;
+    const limit = ob.kind === 'w' ? (+S.set.charLimit || 999) : ob.kind === 'm' ? 1 : 999;
     const full = !exist && conf[ob.kind].length >= limit;
     const d = ob.diffs[Math.min(S.ui.diff, ob.diffs.length - 1)]; const p = d.price ?? price(ob.id, d.label);
     const pp = price(ob.id, d.label);
@@ -362,14 +363,15 @@ function vBoss() {
   return head('보스 체크', `캐릭터마다 잡는 보스를 정해요 · 결정석 가격 ${PRICE_BASIS}`, syncBtn()) + `
   <div class="row" style="flex-wrap:wrap">${chips}<a href="#chars" class="small" style="margin-left:8px">캐릭터 관리 →</a></div>
   <div style="display:grid;grid-template-columns:5fr 7fr;gap:16px;align-items:start">
-    <section class="card stack"><div class="between"><h2>${esc(ch.name)}의 잡는 보스</h2><span class="muted small">주간 <b class="num" style="color:var(--gold)">${conf.w.length}</b> / ${S.set.charLimit || '∞'} · 월간 <b class="num" style="color:var(--ink)">${conf.m.length}</b> / 1</span></div>
-      ${wRows + mRows || '<div class="empty">오른쪽에서 보스를 골라 주세요</div>'}
+    <section class="card stack"><div class="between"><h2>${esc(ch.name)}의 잡는 보스</h2><span class="muted small">일일 <b class="num" style="color:var(--ink)">${conf.d.length}</b> · 주간 <b class="num" style="color:var(--gold)">${conf.w.length}</b> / ${S.set.charLimit || '∞'} · 월간 <b class="num" style="color:var(--ink)">${conf.m.length}</b> / 1</span></div>
+      ${dRows + wRows + mRows ? `${dRows ? `<div class="muted small">일일 · 오늘 기준</div>${dRows}` : ''}${wRows ? `<div class="muted small" style="margin-top:6px">주간</div>${wRows}` : ''}${mRows ? `<div class="muted small" style="margin-top:6px">월간</div>${mRows}` : ''}` : '<div class="empty">오른쪽에서 보스를 골라 주세요</div>'}
       <div style="border-top:1px solid var(--line);padding-top:12px" class="stack small">
+        <div class="between"><span class="muted">일일 보스 하루 최대 수익</span><b class="num">${eok(dSum)}</b></div>
         <div class="between"><span class="muted">주간 최대 수익</span><b class="num" style="color:var(--gold);font-size:18px">${eok(wSum)}</b></div>
         <div class="between"><span class="muted">월간 최대 수익</span><b class="num">${eok(mSum)}</b></div>
         <div class="between"><span class="muted">이번 주 ${esc(ch.world || '')} 월드 결정석 판매</span><span class="num">${worldCount} / 90</span></div></div>
       <p class="muted tiny" style="margin:0">완료 버튼은 스케줄러로 자동 체크되고, 직접 눌러도 돼요. 직접 누르면 오늘 날짜로 기록돼요.</p></section>
-    <section class="card stack"><div class="between"><h2>보스 선택</h2><div class="seg"><button class="${tab === 'w' ? 'on' : ''}" data-act="btab" data-t="w">주간</button><button class="${tab === 'm' ? 'on' : ''}" data-act="btab" data-t="m">월간</button></div></div>
+    <section class="card stack"><div class="between"><h2>보스 선택</h2><div class="seg"><button class="${tab === 'd' ? 'on' : ''}" data-act="btab" data-t="d">일일</button><button class="${tab === 'w' ? 'on' : ''}" data-act="btab" data-t="w">주간</button><button class="${tab === 'm' ? 'on' : ''}" data-act="btab" data-t="m">월간</button></div></div>
       ${pop}<div class="tiles">${tiles}</div></section>
   </div>`;
 }
@@ -445,7 +447,7 @@ function vDaily() {
 function expSeries(ocid) {
   const h = S.hist[ocid]?.exp || {}; const dates = Object.keys(h).sort();
   const out = [];
-  for (let i = 1; i < dates.length; i++) { const a = h[dates[i - 1]], b = h[dates[i]]; out.push({ d: dates[i], g: Math.max(0, (b.lv - a.lv) * 100 + b.rate - a.rate), up: b.lv > a.lv }); }
+  for (let i = 1; i < dates.length; i++) { const a = h[dates[i - 1]], b = h[dates[i]]; out.push({ d: dates[i], g: Math.max(0, (b.lv - a.lv) * 100 + b.rate - a.rate), up: b.lv > a.lv, lv: b.lv, rate: b.rate }); }
   return { dates, out, cur: dates.length ? h[dates[dates.length - 1]] : null };
 }
 function genesisProj(ch) {
@@ -484,11 +486,17 @@ function vGrowth() {
   const n = S.ui.period;
   const strip = chars.map(c => `<div class="row" style="background:var(--panel2);border-radius:12px;padding:10px 16px 10px 10px">${charImg(c, 's')}<div><b>${esc(c.name)}</b><div class="muted small">${esc(c.job || '')} · Lv.${esc(c.level || '?')} · ${esc(c.world || '')}</div></div></div>`).join('');
   const rows = chars.map(c => {
-    const { out, cur } = expSeries(c.ocid); const sl = out.slice(-n); const mx = Math.max(0.01, ...sl.map(x => x.g));
+    const { out, cur, dates } = expSeries(c.ocid);
+    // 막대는 그날의 경험치 %(0~100) 기준이에요
+    const H = S.hist[c.ocid]?.exp || {};
+    const sl = dates.slice(-n).map(d => { const i = dates.indexOf(d); const prev = i > 0 ? H[dates[i - 1]] : null; return { d, lv: H[d].lv, rate: H[d].rate, up: !!prev && H[d].lv > prev.lv }; });
     const last7 = out.slice(-7); const avg = last7.length ? last7.reduce((s, x) => s + x.g, 0) / last7.length : 0;
     const todayG = out.length && out[out.length - 1].d === today() ? out[out.length - 1].g : null;
     const lvUp = cur && avg > 0 ? (() => { const d = Math.ceil((100 - cur.rate) / avg); return `약 ${d}일 뒤 · ${md(addDays(today(), d))}`; })() : '기록이 더 필요해요';
-    const bars = sl.length ? sl.map((x, i) => `<div title="${md(x.d)} +${x.g.toFixed(3)}%">${x.up ? '<span class="star">★</span>' : ''}<i class="${i === sl.length - 1 ? 'last' : ''}" style="height:${Math.max(3, Math.round(x.g / mx * 76))}px"></i></div>`).join('') : '<span class="muted small" style="align-self:center">지금 불러오기를 누르면 기록이 쌓여요</span>';
+    const bars = sl.length ? sl.map((x, i) => { const hgt = Math.max(3, Math.round(Math.min(100, x.rate) / 100 * 76)); return `<div>${x.up ? '<span class="star">★</span>' : ''}<span class="tip" style="bottom:${hgt + 6 + (x.up ? 14 : 0)}px"><b>${(+x.rate).toFixed(2)}</b><small>Lv.${esc(x.lv)} · ${md(x.d)}</small></span><i class="${i === sl.length - 1 ? 'last' : ''}" style="height:${hgt}px"></i></div>`; }).join('') : '<span class="muted small" style="align-self:center">지금 불러오기를 누르면 기록이 쌓여요</span>';
+    const dayLabels = sl.length ? `<div class="bar-days">${sl.map(x => `<span>${n > 14 ? +x.d.slice(8) : +x.d.slice(5, 7) + '/' + +x.d.slice(8)}</span>`).join('')}</div>` : '';
+    const curRate = cur ? cur.rate : null;
+    const curRow = curRate != null ? `<div class="cur-exp"><div class="between"><span>현재 <b class="num">Lv.${esc(cur.lv)}</b></span><span><b class="num" style="font-size:20px;color:var(--teal)">${curRate.toFixed(3)}%</b> <span class="muted small">· 레벨업까지 ${(100 - curRate).toFixed(3)}%</span></span></div><div class="bar teal" style="margin-top:8px;height:12px"><i style="width:${Math.min(100, curRate)}%"></i></div></div>` : '';
     const gp = genesisProj(c); const g = S.set.genesis[c.ocid] || {};
     const gHtml = gp.done ? `<div class="between small"><span class="muted">제네시스 해방</span><b class="num" style="color:var(--violet)">MAX</b></div><div class="bar violet" style="margin-top:8px;height:8px"><i style="width:100%"></i></div><div class="muted small" style="margin-top:8px">제네시스 무기 장착 확인 · 해방 완료</div>`
       : gp.unset ? `<div class="between small"><span class="muted">제네시스 해방</span><button class="btn sm" data-act="genset" data-o="${esc(c.ocid)}">진행도 입력하기</button></div><div class="muted small" style="margin-top:8px">지금까지 모은 흔적을 한 번 입력하면 그다음부터 보스 기록으로 자동으로 쌓여요</div>`
@@ -497,7 +505,7 @@ function vGrowth() {
           <div class="muted small" style="margin-top:8px">남은 흔적 ${(GENESIS_TOTAL - gp.prog).toLocaleString()} · 보스 구성 기준 <b style="color:var(--ink)">${gp.plan ? weekLabel(gp.plan) : '계산 불가'}</b>${gp.noPlan ? ` (예약 없이 ${weekLabel(gp.noPlan)})` : ''} · 실제 페이스 ${gp.real ? weekLabel(gp.real) : '기록 부족'}</div>`;
     return `<section class="card row" style="gap:22px;align-items:stretch"><div class="stack" style="flex:0 0 120px;align-items:center;gap:8px">${charImg(c, 'l')}<b style="font-size:16px">${esc(c.name)}</b><span class="num muted small">Lv.${esc(cur?.lv ?? c.level ?? '?')} · ${cur ? cur.rate.toFixed(3) + '%' : '—'}</span></div>
       <div class="stack" style="flex:1;min-width:0;gap:12px"><div class="between small muted"><span>일별 경험치 상승 · 오늘 <b class="num" style="color:var(--teal);font-size:16px">${todayG != null ? '+' + todayG.toFixed(2) + '%' : '—'}</b> · 하루 평균 <b class="num" style="color:var(--ink)">${avg ? '+' + avg.toFixed(2) + '%' : '—'}</b></span><span>다음 레벨업 <b style="color:var(--ink)">${lvUp}</b></span></div>
-      <div class="bars">${bars}</div><div class="between tiny muted"><span>${n}일 전</span><span>★ 레벨업한 날</span><span>오늘</span></div>
+      ${curRow}<div class="bars">${bars}</div>${dayLabels}<div class="between tiny muted"><span>막대 높이는 그날의 경험치 % · 마우스를 올리면 숫자가 보여요</span><span>★ 레벨업한 날</span></div>
       <div style="background:var(--panel2);border-radius:12px;padding:12px 14px">${gHtml}</div></div></section>`;
   }).join('');
   const goals = chars.map(c => {
@@ -562,7 +570,7 @@ async function pickChar(ocid) {
 function vSettings() {
   const k = S.set.apiKey; const masked = k ? k.slice(0, 6) + '•'.repeat(Math.max(0, k.length - 10)) + k.slice(-4) : '';
   const rows = BOSSES.flatMap(b => b.diffs.map(d => { const key = b.id + '|' + d.label; const o = S.set.priceOverrides[key];
-    return `<tr><td>${esc(b.name)} <span class="muted tiny">${b.kind === 'm' ? '월간' : ''}</span></td><td>${esc(d.label)}</td><td class="r num muted">${d.price == null ? '미확인' : d.price.toLocaleString()}</td><td class="r"><input class="inp num" style="width:150px;text-align:right" data-act="price" data-k="${esc(key)}" value="${o ?? ''}" placeholder="${d.price == null ? '직접 입력' : '기본값 사용'}" inputmode="numeric"></td></tr>`; })).join('');
+    return `<tr><td>${esc(b.name)} <span class="muted tiny">${b.kind === 'm' ? '월간' : b.kind === 'd' ? '일일' : ''}</span></td><td>${esc(d.label)}</td><td class="r num muted">${d.price == null ? '미확인' : d.price.toLocaleString()}</td><td class="r"><input class="inp num" style="width:150px;text-align:right" data-act="price" data-k="${esc(key)}" value="${o ?? ''}" placeholder="${d.price == null ? '직접 입력' : '기본값 사용'}" inputmode="numeric"></td></tr>`; })).join('');
   const raws = Object.entries(S.raw).map(([o, js]) => `<details><summary>${esc(S.set.characters.find(c => c.ocid === o)?.name || o)} 스케줄러 응답 (${parseSched(js).length}개 항목)</summary><pre class="raw">${esc(JSON.stringify(js, null, 2))}</pre></details>`).join('');
   return head('설정', '') + `
   <section class="card stack"><div class="between"><h2>넥슨 API 키</h2><span class="small" style="color:${k ? 'var(--teal)' : 'var(--sub)'}">${k ? '● 저장됨' : '아직 없음'}</span></div>

@@ -34,6 +34,22 @@ const W = [
 const M = [
   ['blackmage', '검은 마법사', 'blackmage', ['검은 마법사', '검은마법사'], [['하드', 465000000], ['익스트림', 5680000000]]]
 ];
+// 일일 보스 (하루 1번). 루타비스 노멀 4종은 '4종 합계 220만'을 4로 나눈 값이라 실제와 조금 다를 수 있어요.
+const DL = [
+  ['d_zakum', '자쿰', 'zakum', ['자쿰'], [['이지', 110000], ['노멀', 340000]]],
+  ['d_magnus', '매그너스', 'magnus', ['매그너스'], [['이지', 410000], ['노멀', 1160000]]],
+  ['d_hilla', '힐라', 'hilla', ['힐라'], [['노멀', 450000], ['하드', 1280000]]],
+  ['d_papulatus', '파풀라투스', 'papulatus', ['파풀라투스'], [['이지', 390000], ['노멀', 1200000]]],
+  ['d_pinkbean', '핑크빈', 'pinkbean', ['핑크빈'], [['노멀', 790000], ['카오스', 1320000]]],
+  ['d_cygnus', '시그너스', 'cygnus', ['시그너스'], [['노멀', 1360000]]],
+  ['d_vonleon', '반 레온', 'vonleon', ['반 레온', '반레온'], [['이지', 600000], ['노멀', 830000], ['하드', 1070000]]],
+  ['d_akairum', '아카이럼', 'akairum', ['아카이럼'], [['이지', 650000], ['노멀', 1110000]]],
+  ['d_horntail', '혼테일', 'horntail', ['혼테일'], [['이지', 500000], ['노멀', 570000], ['카오스', 770000]]],
+  ['d_pierre', '피에르', 'pierre', ['피에르'], [['노멀', 550000]]],
+  ['d_banban', '반반', 'banban', ['반반'], [['노멀', 550000]]],
+  ['d_bloodyqueen', '블러디퀸', 'bloodyqueen', ['블러디퀸', '블러디 퀸'], [['노멀', 550000]]],
+  ['d_vellum', '벨룸', 'vellum', ['벨룸'], [['노멀', 550000]]]
+];
 
 function build(rows, kind) {
   return rows.map(([id, name, icon, alias, diffs]) => ({
@@ -41,7 +57,7 @@ function build(rows, kind) {
     diffs: diffs.map(([label, price]) => ({ label, price }))
   }));
 }
-export const BOSSES = [...build(W, 'w'), ...build(M, 'm')];
+export const BOSSES = [...build(W, 'w'), ...build(M, 'm'), ...build(DL, 'd')];
 export const BOSS_BY_ID = Object.fromEntries(BOSSES.map(b => [b.id, b]));
 
 // 제네시스 해방: 총 6,500 흔적. 파티면 기본 흔적 ÷ 인원 (내림). 제네시스 패스는 3배.
