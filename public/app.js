@@ -2,7 +2,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, query, where, getDocs } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
-import { BOSSES, BOSS_BY_ID, PRICE_BASIS, GENESIS_TOTAL, GENESIS_TRACES, DIFF_WORDS, symbolInfo, EXP_GROWTH_PER_LEVEL, BOSS_SPEC, levelFactor, forceFactor, RATE_DEFAULT_K, RATE_TIERS, RATE_NEAR } from './data.js';
+import { BOSSES, BOSS_BY_ID, PRICE_BASIS, GENESIS_TOTAL, GENESIS_TRACES, DIFF_WORDS, symbolInfo, EXP_GROWTH_PER_LEVEL, BOSS_SPEC, levelFactor, forceFactor, RATE_DEFAULT_K, RATE_TIERS, RATE_NEAR, BOSS_FD, DOPING } from './data.js';
 
 /* ───────── 기본 도구 ───────── */
 const $ = s => document.querySelector(s);
@@ -47,7 +47,7 @@ const S = {
   account: null, raw: {}, syncing: false, syncMsg: '',
   ui: { rateChar: null, rateNear: true, view: 'income', bossChar: null, bossTab: 'w', open: null, diff: 0, party: 1, world: null, period: 14, cal: monthKey(today()), day: null }
 };
-const DEFAULT_SET = { apiKey: '', characters: [], bossConfig: {}, goals: {}, genesis: {}, customTasks: [], priceOverrides: {}, rateCal: {}, charLimit: 12, synced: {}, lastSync: 0 };
+const DEFAULT_SET = { apiKey: '', characters: [], bossConfig: {}, goals: {}, genesis: {}, customTasks: [], priceOverrides: {}, rateCal: {}, doping: {}, charLimit: 12, synced: {}, lastSync: 0 };
 
 const uref = (...p) => doc(fb.db, 'users', S.user.uid, ...p);
 let saveTimer = null;
@@ -224,7 +224,7 @@ async function syncChar(ch, t) {
   try { // 보스 배율용 스탯
     const st = await api('character/stat', { ocid: o }); const f = {};
     for (const x of st?.final_stat || []) f[String(x.stat_name).replace(/\s/g, '')] = parseFloat(String(x.stat_value).replace(/,/g, '')) || 0;
-    ch.stat = { cp: f['전투력'] || 0, ied: f['방어율무시'] || 0, arc: f['아케인포스'] || 0, aut: f['어센틱포스'] || 0, at: t };
+    ch.stat = { cp: f['전투력'] || 0, ied: f['방어율무시'] || 0, arc: f['아케인포스'] || 0, aut: f['어센틱포스'] || 0, dmg: f['데미지'] || 0, boss: f['보스몬스터데미지'] || 0, cd: f['크리티컬데미지'] || 0, at: t };
   } catch (e) { if (e.code === 'OPENAPI00005' || e.code === 'OPENAPI00007') throw e; }
   const gen = S.set.genesis[o] ||= {};
   if (!gen.done && gen.checked !== t) {
@@ -327,17 +327,34 @@ function calendar() {
 }
 
 /* ───────── 보스 배율 ───────── */
-function rateEff(ch, key) {
+// 도핑 설정 (캐릭터마다): { id: { on, val } }
+function dopSet(ocid) {
+  const d = (S.set.doping ||= {})[ocid] || {};
+  return Object.fromEntries(DOPING.map(x => [x.id, { on: d[x.id]?.on ?? x.on, val: d[x.id]?.val ?? x.val }]));
+}
+// 도핑 효과: 데미지 배수 + 추가 방무
+function dopEffect(st, ds) {
+  const add = { dmg: 0, boss: 0, cd: 0 }; let ied = st.ied || 0;
+  for (const x of DOPING) { const v = ds[x.id]; if (!v?.on) continue;
+    if (x.stat === 'ied') ied = 100 - (100 - ied) * (1 - v.val / 100); else add[x.stat] += v.val; }
+  const base = 100 + (st.dmg || 0) + (st.boss || 0);
+  const mul = (base + add.dmg + add.boss) / base * (135 + (st.cd || 0) + add.cd) / (135 + (st.cd || 0));
+  return { mul, ied };
+}
+function rateEff(ch, key, ds) {
   const sp = BOSS_SPEC[key]; const st = ch.stat; if (!sp || !st) return null;
   const [blv, pdr, ft, req] = sp;
-  const def = Math.max(0, 1 - pdr / 100 * (1 - (st.ied || 0) / 100));
+  const dp = dopEffect(st, ds || dopSet(ch.ocid));
+  const def = Math.max(0, 1 - pdr / 100 * (1 - dp.ied / 100));
   const lvF = levelFactor(ch.level || 0, blv);
   const fF = forceFactor(ft, ft === 'a' ? st.arc : st.aut, req);
-  return { def, lvF, fF, eff: (st.cp || 0) * def * lvF * fF };
+  return { def, lvF, fF, dop: dp.mul, eff: (st.cp || 0) * def * lvF * fF * dp.mul };
 }
+// 보스가 실제로 버티는 체력 (조 단위 → 원 단위, 보스 기믹 최종뎀 반영)
+const effHp = key => { const hp = BOSS_SPEC[key]?.[4]; return hp ? hp * 1e12 / (BOSS_FD[key.split('|')[0]] || 1) : null; };
 function rateK(ch) {
   const cal = S.set.rateCal?.[ch.ocid];
-  if (cal && cal.pct > 0) { const r = rateEff(ch, cal.key); const hp = BOSS_SPEC[cal.key]?.[4]; if (r && r.eff > 0 && hp) return { k: (cal.pct / 100) * hp * 1e12 / r.eff, cal }; }
+  if (cal && cal.pct > 0) { const r = rateEff(ch, cal.key, cal.dop || dopSet(ch.ocid)); const hp = effHp(cal.key); if (r && r.eff > 0 && hp) return { k: (cal.pct / 100) * hp / r.eff, cal }; }
   return { k: RATE_DEFAULT_K, cal: null };
 }
 function vRate() {
@@ -353,8 +370,8 @@ function vRate() {
   const rows = [];
   for (const b of BOSSES) { if (b.kind === 'd') continue;
     for (const d of b.diffs) { const key = b.id + '|' + d.label; const sp = BOSS_SPEC[key]; if (!sp) continue;
-      const isMine = mine.has(key); const r = rateEff(ch, key); const hp = sp[4];
-      const pct = r && hp ? k * r.eff / (hp * 1e12) * 100 : null;
+      const isMine = mine.has(key); const r = rateEff(ch, key); const hp = effHp(key);
+      const pct = r && hp ? k * r.eff / hp * 100 : null;
       if (pct == null && !isMine) continue;
       if (near && !isMine && (pct < RATE_NEAR[0] || pct > RATE_NEAR[1])) continue;
       rows.push({ b, d, sp, r, pct, isMine }); } }
@@ -365,7 +382,7 @@ function vRate() {
   const unknown = rows.filter(x => x.pct == null);
   const rowHtml = (x, color) => `<div style="display:grid;grid-template-columns:2.4fr 1fr 1fr 1fr 2fr;gap:10px;align-items:center;padding:6px 8px;border-radius:10px;background:var(--panel2)">
     <div class="row" style="min-width:0">${bossIcon(x.b, 40)}<div><div>${esc(x.d.label)} ${esc(x.b.name)}${x.b.kind === 'm' ? ' <span class="muted tiny">월간</span>' : ''}${x.isMine ? ' <span style="font-size:11px;font-weight:600;color:var(--bg);background:var(--gold);border-radius:99px;padding:1px 8px">잡는 보스</span>' : ''}</div>
-    <div class="muted small">Lv.${x.sp[0]} · 방어율 ${x.sp[1]}%${x.sp[2] ? ` · ${x.sp[2] === 'a' ? '아케인' : '어센틱'} ${x.sp[3]}` : ''}</div></div></div>
+    <div class="muted small">Lv.${x.sp[0]} · 방어율 ${x.sp[1]}%${x.sp[2] ? ` · ${x.sp[2] === 'a' ? '아케인' : '어센틱'} ${x.sp[3]}` : ''}${BOSS_FD[x.b.id] ? ` · 기믹 최종뎀 +${Math.round((BOSS_FD[x.b.id] - 1) * 100)}%` : ''}</div></div></div>
     <div class="num">${x.r ? (x.r.def * 100).toFixed(1) + '%' : '—'}</div>
     <div class="num" style="color:${x.r && x.r.lvF >= 1 ? 'var(--teal-t)' : 'var(--red)'}">${x.r ? fmt(x.r.lvF) : '—'}</div>
     <div class="num" style="color:${x.r && x.r.fF >= 1 ? 'var(--teal-t)' : 'var(--red)'}">${x.r ? fmt(x.r.fF) : '—'}</div>
@@ -374,18 +391,25 @@ function vRate() {
   const groupHtml = groups.map(g => `<section class="card stack" style="gap:8px"><div class="row" style="align-items:baseline"><h2 style="color:${g.t.color}">${g.t.name}</h2><span class="muted small">${g.list.length}개 · ${g.t.desc}</span></div>${head5}${g.list.map(x => rowHtml(x, g.t.color)).join('')}</section>`).join('')
     + (unknown.length ? `<section class="card stack" style="gap:8px"><h2 class="muted">계산 못 한 잡는 보스</h2>${unknown.map(x => rowHtml(x, 'var(--sub)')).join('')}</section>` : '');
   const calOpts = Object.keys(BOSS_SPEC).filter(key => BOSS_SPEC[key][4] && BOSS_BY_ID[key.split('|')[0]]).map(key => { const [id, df] = key.split('|'); return `<option value="${esc(key)}" ${cal?.key === key ? 'selected' : ''}>${esc(df)} ${esc(BOSS_BY_ID[id].name)}</option>`; }).join('');
-  const stats = [['전투력', eok(st.cp)], ['레벨', ch.level || '?'], ['방어율 무시', (st.ied || 0).toFixed(2) + '%'], ['아케인 포스', (st.arc || 0).toLocaleString()], ['어센틱 포스', (st.aut || 0).toLocaleString()]];
+  const ds = dopSet(ch.ocid); const dpx = dopEffect(st, ds);
+  const dopCard = `<section class="card stack" style="gap:10px"><div class="between"><h2>도핑</h2><span class="muted small">켜 둔 도핑을 더한 배율이에요 · 지금 화력 <b class="num" style="color:var(--teal-t)">×${dpx.mul.toFixed(3)}</b>${dpx.ied !== (st.ied || 0) ? ` · 방무 ${dpx.ied.toFixed(2)}%` : ''}</span></div>
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px">${DOPING.map(x => { const v = ds[x.id]; return `<div style="background:var(--panel2);border-radius:12px;padding:10px 12px;${v.on ? 'box-shadow:inset 0 0 0 1.5px var(--teal)' : 'opacity:.6'}">
+      <label class="row" style="cursor:pointer;gap:8px"><input type="checkbox" data-act="dopon" data-id="${x.id}" ${v.on ? 'checked' : ''}><b>${esc(x.name)}</b></label>
+      <div class="row" style="margin-top:6px;gap:6px"><span class="muted small">${esc(x.note)}</span><input class="inp num" type="number" min="0" max="100" data-act="dopval" data-id="${x.id}" value="${v.val}" style="width:64px;margin-left:auto;padding:4px 6px"><span class="small">%</span></div></div>`; }).join('')}</div>
+    ${!st.dmg && !st.boss && !st.cd ? '<p class="muted tiny" style="margin:0">데미지·보공·크뎀 스탯이 아직 없어서 도핑 효과가 대략 계산돼요. <b>지금 불러오기</b>를 한 번 누르면 정확해져요.</p>' : ''}</section>`;
+  const stats = [['전투력', eok(st.cp)], ['레벨', ch.level || '?'], ['방어율 무시', (st.ied || 0).toFixed(2) + '%'], ['아케인 포스', (st.arc || 0).toLocaleString()], ['어센틱 포스', (st.aut || 0).toLocaleString()], ['데미지 + 보공', ((st.dmg || 0) + (st.boss || 0)).toFixed(0) + '%'], ['크리티컬 데미지', (st.cd || 0).toFixed(2) + '%']];
   const tierLegend = RATE_TIERS.map((t, i) => `<span><b style="color:${t.color}">${t.name}</b> ${i === 0 ? t.min + '% 이상' : t.min < 0 ? RATE_TIERS[i - 1].min + '% 미만' : t.min + '~' + RATE_TIERS[i - 1].min + '%'}</span>`).join('');
   return head('보스 배율', '주간 · 월간 보스 집계 (일일 제외) · 레벨 · 포스 · 방어율 무시를 반영해 보스에게 들어가는 딜 비율', `<div class="row">${seg}${syncBtn()}</div>`) + `
   <div class="row" style="flex-wrap:wrap">${chips}</div>
   <section class="card stack"><div class="between"><h2>${esc(ch.name)}의 스펙</h2><span class="muted small">넥슨 API 기준 · ${esc(st.at || '')}</span></div>
-    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px">${stats.map(s => `<div style="background:var(--panel2);border-radius:12px;padding:12px 14px"><div class="muted small">${s[0]}</div><div class="num" style="font-size:22px;font-weight:700;margin-top:4px">${esc(s[1])}</div></div>`).join('')}</div>
+    <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px">${stats.map(s => `<div style="background:var(--panel2);border-radius:12px;padding:12px 14px"><div class="muted small">${s[0]}</div><div class="num" style="font-size:22px;font-weight:700;margin-top:4px">${esc(s[1])}</div></div>`).join('')}</div>
     <div class="row" style="flex-wrap:wrap;background:var(--panel2);border-radius:12px;padding:10px 12px">
       <span class="small">${cal ? `<b style="color:var(--teal-t)">환산 기준 맞춤</b> · ${esc(cal.key.split('|')[1])} ${esc(BOSS_BY_ID[cal.key.split('|')[0]]?.name)} ${cal.pct}%` : '<b style="color:var(--gold)">추정 기준</b> · 전투력으로 대략 계산 중이에요. 환산주스탯에서 본 배율 하나를 넣으면 더 정확해져요'}</span>
       <span style="margin-left:auto" class="row"><select class="inp" id="cal-boss">${calOpts}</select><input class="inp num" id="cal-pct" type="number" min="1" placeholder="환산 배율 %" style="width:130px" value="${cal ? cal.pct : ''}"><button class="btn primary" data-act="rcal">기준 맞추기</button>${cal ? '<button class="btn" data-act="rcalclear">기준 지우기</button>' : ''}</span></div></section>
+  ${dopCard}
   <div class="row muted small" style="flex-wrap:wrap;gap:16px"><span style="color:var(--ink)">${near ? `근처: 배율 ${RATE_NEAR[0]}~${RATE_NEAR[1]}% + 잡는 보스` : '전체 주간 · 월간 보스'}</span>${tierLegend}<span style="margin-left:auto">잡는 보스는 배율과 상관없이 항상 표시</span></div>
   ${groupHtml || '<div class="card empty">조건에 맞는 보스가 없어요</div>'}
-  <p class="muted tiny" style="margin:0">보스 배율 = 기준 계수 × 전투력 × 방어율 무시 적용 × 레벨 차이 × 포스 ÷ 보스 체력. 레벨 차이 보정과 일부 보스 체력은 추정값이라 환산주스탯과 숫자가 다를 수 있어요. 컨트롤은 반영하지 않아요.</p>`;
+  <p class="muted tiny" style="margin:0">보스 배율 = 기준 계수 × 전투력 × 도핑 × 방어율 무시 적용 × 레벨 차이 × 포스 ÷ 보스 체력. 체력은 나무위키 보스 티어 값(20분화 패치 이후)이고 보호막·회복은 빼고 계산해요. 보스 기믹 버프는 다 받는 기준이에요 (대적자 질서의 힘 +20%, 카링 투쟁의 원념 +10%, 흉성 환영의 핵 +30%, 벨로나 인세인 +30%). 레벨 차이 보정은 추정값이고, 컨트롤은 반영하지 않아요.</p>`;
 }
 
 /* ───────── 보스 체크 ───────── */
@@ -684,7 +708,7 @@ document.addEventListener('click', async e => {
       case 'bchar': U.bossChar = el.dataset.o; U.open = null; render(); break;
       case 'rchar': U.rateChar = el.dataset.o; render(); break;
       case 'rnear': U.rateNear = el.dataset.v === '1'; render(); break;
-      case 'rcal': { const key = $('#cal-boss').value; const pct = +$('#cal-pct').value; if (!(pct > 0)) return toast('환산주스탯에서 본 배율(%)을 넣어 주세요'); (S.set.rateCal ||= {})[U.rateChar] = { key, pct }; saveSet(); toast('기준을 맞췄어요'); render(); break; }
+      case 'rcal': { const key = $('#cal-boss').value; const pct = +$('#cal-pct').value; if (!(pct > 0)) return toast('환산주스탯에서 본 배율(%)을 넣어 주세요'); (S.set.rateCal ||= {})[U.rateChar] = { key, pct, dop: dopSet(U.rateChar) }; saveSet(); toast('기준을 맞췄어요 · 지금 켜 둔 도핑 기준으로 저장했어요'); render(); break; }
       case 'rcalclear': if (S.set.rateCal) delete S.set.rateCal[U.rateChar]; saveSet(); render(); break;
       case 'btab': U.bossTab = el.dataset.t; U.open = null; render(); break;
       case 'openboss': { const cur = cfg(U.bossChar)[BOSS_BY_ID[el.dataset.b].kind].find(x => x.boss === el.dataset.b); U.open = el.dataset.b; U.diff = cur ? Math.max(0, BOSS_BY_ID[cur.boss].diffs.findIndex(d => d.label === cur.diff)) : 0; U.party = cur?.party || 1; render(); break; }
@@ -725,6 +749,8 @@ document.addEventListener('change', e => {
   const el = e.target; const a = el.dataset?.act; if (!a) return;
   if (a === 'goaldate') { const g = S.set.goals[el.dataset.o] ||= {}; g.date = el.value; saveSet(); render(); }
   if (a === 'price') { const v = el.value.replace(/[^0-9]/g, ''); if (v) S.set.priceOverrides[el.dataset.k] = +v; else delete S.set.priceOverrides[el.dataset.k]; saveSet(); toast('가격을 바꿨어요 · 새 기록부터 반영돼요'); }
+  if (a === 'dopon' || a === 'dopval') { const o = S.ui.rateChar; const d = ((S.set.doping ||= {})[o] ||= {}); const cur = dopSet(o)[el.dataset.id];
+    d[el.dataset.id] = a === 'dopon' ? { ...cur, on: el.checked } : { ...cur, val: Math.max(0, Math.min(100, +el.value || 0)) }; saveSet(); render(); }
   if (a === 'limit') { S.set.charLimit = Math.max(1, +el.value || 12); saveSet(); }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') { closeModal(); render(); } });
