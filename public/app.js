@@ -83,7 +83,11 @@ function price(bossId, diff) {
   if (o != null && o !== '') return +o;
   return BOSS_BY_ID[bossId]?.diffs.find(d => d.label === diff)?.price ?? null;
 }
-const cfg = ocid => (S.set.bossConfig[ocid] ||= { w: [], m: [] });
+function cfg(ocid) { // 목록에서 빠진 보스(예: 카이)는 설정에서도 자동으로 정리해요
+  const c = (S.set.bossConfig[ocid] ||= { w: [], m: [] });
+  c.w = (c.w || []).filter(e => BOSS_BY_ID[e.boss]); c.m = (c.m || []).filter(e => BOSS_BY_ID[e.boss]);
+  return c;
+}
 function bossIcon(b, size = 40) {
   if (b.icon) return `<img class="bicon" src="${b.icon}" alt="" style="width:${size}px;height:${size}px">`;
   return `<span class="bicon" style="width:${size}px;height:${size}px;background:#F5B544">${esc(b.name[0])}</span>`;
@@ -130,7 +134,8 @@ function parseSched(json) {
       else if (+o.max_count > 0) done = +o.now_count >= +o.max_count;
       const cv = String(o[cycKey] ?? '').toLowerCase();
       const cycle = /일|day|daily/.test(cv) ? 'd' : /주|week/.test(cv) ? 'w' : /월|month/.test(cv) ? 'm' : '';
-      const kind = 'complete_flag' in o || /boss/i.test(ctx) ? 'boss' : 'quest_state' in o || /quest/i.test(ctx) ? 'quest' : 'content';
+      // 실제 응답 예: { content_name: "스우", difficulty: "hard", cycle: "bossWeekly", complete_flag: "true" }
+      const kind = /boss/.test(cv) || /boss/i.test(ctx) ? 'boss' : 'quest_state' in o || /quest/i.test(ctx) ? 'quest' : 'content';
       out.push({ name: nameKey ? o[nameKey] : '(이름 없음)', diff: diffKey ? o[diffKey] : '', cycle, kind, done,
         registered: 'registration_flag' in o ? truthy(o.registration_flag) : true, count: 'max_count' in o ? `${o.now_count}/${o.max_count}` : '' });
     }
@@ -138,8 +143,11 @@ function parseSched(json) {
   })(json, '');
   return out;
 }
+const DIFF_EN = { extreme: '익스트림', chaos: '카오스', hard: '하드', normal: '노멀', easy: '이지' };
 function matchBoss(it) {
-  const text = (it.name + ' ' + it.diff).replace(/\s/g, '');
+  let diffText = String(it.diff || '');
+  for (const [en, ko] of Object.entries(DIFF_EN)) diffText = diffText.replace(new RegExp(en, 'ig'), ko);
+  const text = (it.name + ' ' + diffText).replace(/\s/g, '');
   let best = null, len = 0;
   for (const b of BOSSES) for (const a of b.alias) { const s = a.replace(/\s/g, ''); if (text.includes(s) && s.length > len) { best = b; len = s.length; } }
   if (!best) return null;
